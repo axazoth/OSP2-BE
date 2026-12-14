@@ -52,7 +52,10 @@ typedef struct
 static bdsScan_t  bds;
 static bdsInfo_t  bds_info;
 static bdsEvent_t bds_events[BDS_MAX_EVENTS];
-static byte       bds_msgData[BEMSG_MAXLEN];
+/* Amortize VM filesystem calls across many small snapshot messages.
+   bytesRead tracks consumed data, independently of the file position. */
+static byte bds_buffer[2 * BEMSG_MAXLEN];
+static int  bds_pos, bds_end;
 static char       bds_bigCs[BIG_INFO_STRING];   /* bcs0/1/2 */
 
 /* tokenized server command */
@@ -646,30 +649,58 @@ static qboolean BDS_ParseMessage(beMsg_t* msg)
 	}
 }
 
+/* Keep the next header or payload contiguous, including across refills. */
+static const byte* BDS_Take(int len)
+{
+	const byte* data;
+	int left = bds_end - bds_pos;
+	int remaining = bds.fileSize - bds.bytesRead;
+
+	if (len > remaining)
+	{
+		return NULL;
+	}
+	if (left < len)
+	{
+		if (left)
+		{
+			memmove(bds_buffer, bds_buffer + bds_pos, left);
+		}
+		bds_pos = 0;
+		bds_end = remaining < (int)sizeof(bds_buffer) ? remaining : (int)sizeof(bds_buffer);
+		trap_FS_Read(bds_buffer + left, bds_end - left, bds.file);
+	}
+	data = bds_buffer + bds_pos;
+	bds_pos += len;
+	bds.bytesRead += len;
+	return data;
+}
+
 /* qfalse: end of the demo */
 static qboolean BDS_ReadBlock(void)
 {
-	int      seq, len;
-	beMsg_t  msg;
+	int seq, len;
+	beMsg_t msg;
+	const byte* data = BDS_Take(8);
 
-	if (bds.bytesRead + 8 > bds.fileSize)
+	if (!data)
 	{
 		return qfalse;
 	}
-	trap_FS_Read(&seq, 4, bds.file);
-	trap_FS_Read(&len, 4, bds.file);
-	bds.bytesRead += 8;
-	/* the file is little endian, like every platform the game runs on */
-
-	if (seq == -1 || len == -1 || len <= 0 || len > BEMSG_MAXLEN || bds.bytesRead + len > bds.fileSize)
+	/* Headers can be unaligned. The file and the VM are little endian. */
+	memcpy(&seq, data, 4);
+	memcpy(&len, data + 4, 4);
+	if (seq == -1 || len <= 0 || len > BEMSG_MAXLEN)
 	{
 		return qfalse;
 	}
-	trap_FS_Read(bds_msgData, len, bds.file);
-	bds.bytesRead += len;
+	data = BDS_Take(len);
+	if (!data)
+	{
+		return qfalse;
+	}
 	bds.messageNum = seq;
-
-	BEMsg_Init(&msg, bds_msgData, len);
+	BEMsg_Init(&msg, data, len);
 	if (!BDS_ParseMessage(&msg))
 	{
 		bds.state = BDS_ERROR;
@@ -731,7 +762,17 @@ qboolean BDS_Begin(const char* path, bdsMode_t mode)
 	return qtrue;
 }
 
+int BDS_FileSize(void)
+{
+	return bds.fileSize;
+}
+
 bdsState_t BDS_Tick(int budgetMs)
+{
+	return BDS_TickLimited(budgetMs, 0);
+}
+
+bdsState_t BDS_TickLimited(int budgetMs, int maxBlocks)
 {
 	const int start = trap_Milliseconds();
 	int blocks = 0;
@@ -757,7 +798,9 @@ bdsState_t BDS_Tick(int budgetMs)
 			break;
 		}
 		/* the clock is cheap but not free: check it every few blocks */
-		if ((++blocks & 7) == 0 && trap_Milliseconds() - start >= budgetMs)
+		blocks++;
+		if ((maxBlocks && blocks >= maxBlocks) ||
+		        ((blocks & 7) == 0 && trap_Milliseconds() - start >= budgetMs))
 		{
 			break;
 		}
@@ -770,6 +813,7 @@ void BDS_Stop(void)
 	BDS_Close();
 	bds.state       = BDS_IDLE;
 	bds.bytesRead   = 0;
+	bds_pos = bds_end = 0;
 	bds.fileSize    = 0;
 	bds.cmdSequence = 0;
 	bds.warmup      = 0;

@@ -5,7 +5,7 @@ beui_demos.c - demo browser of the new menu
   row 1: DEMOS [Up] demos/sub/dir                       [Reset position] [Options]
   row 2: [search........................................................  x]
   row 3: (All) (Today) (Yesterday) (7 days) (30 days) (Range)      Sort [....v]
-  table: folders first, then demos; Date | Name (map, server) | Type
+  table: folders first, then demos; Date | Name (map, server) | Duration | Type
   [BACK]  N of M demos                                                  [PLAY]
 
 Dates come from the demo name only, as XQ3E writes it (cl_autoRecordDemo
@@ -34,10 +34,8 @@ Kept from the classic menu (ui_demo2.c):
   - sort (ui_demoSort, also by the Date and Name column headers), name filter.
 Double click / Enter / Play: folder - open, demo - play. Ctrl+F or '/': search.
 
-Card (ui_demoCard, right of the table): the selected demo is read in the
-background (be_demoscan.c, ui_demoScan) a moment after the selection stops
-moving: levelshot, map, mode, duration, server, players and scores. Read
-cards are cached while the menu runs.
+ui_demoScan: selected demo only or the entire folder in the background.
+The table and the optional card share one scanner and a folder cache.
 ===========================================================================
 */
 
@@ -85,8 +83,11 @@ cards are cached while the menu runs.
 
 int UI_cstricmp(const char* src, const char* dst);   /* ui_demo2.c */
 
-typedef struct
+typedef struct beuiDemoEntry_s
 {
+	struct beuiDemoEntry_s* next; /* cache lookup chain */
+	int slot, cachedSize, duration;
+	qboolean done, failed;
 	const char* name;      /* in bdm_names */
 	int         len;
 	int         type;      /* BDM_TYPE_* */
@@ -108,6 +109,12 @@ typedef struct
 	int             source;            /* hidden BDM_SOURCE_* bits, 0 all shown */
 	int             today;             /* day number of today */
 	qboolean        dateColDirty;      /* list changed: measure the Date column again */
+	qboolean        autoScan;
+	int             minDuration;       /* seconds, 0 disables the filter */
+	char            minText[12];
+	qboolean        minEditing;
+	qboolean        pruneShort;
+	float           tableY;
 	int             sizeFor;           /* entry index the size below is for */
 	int             size;              /* bytes, < 0 unknown */
 } beuiDemosScreen_t;
@@ -132,12 +139,14 @@ static uikColumn_t bdm_columns[] =
 {
 	{ "Date",  40.0f, UIK_COL_DESC_FIRST },
 	{ "Name",   0.0f, 0 },
+	{ "Duration", 58.0f, UIK_COL_NOSORT | UIK_COL_RIGHT },
 	{ "Type",  46.0f, UIK_COL_NOSORT | UIK_COL_RIGHT },
 };
 
 #define BDM_COL_DATE 0
 #define BDM_COL_NAME 1
-#define BDM_COL_TYPE 2
+#define BDM_COL_DURATION 2
+#define BDM_COL_TYPE 3
 #define BDM_CELL_PAD 4.0f    /* text inset of a table cell (UIK_TableCellText) */
 
 static const char* const bdm_monthNames[12] =
@@ -155,30 +164,19 @@ static const char* const bdm_weekdays[7] = { "Sun", "Mon", "Tue", "Wed", "Thu", 
 /* card                                                                  */
 /* --------------------------------------------------------------------- */
 
-#define BDM_CARD_CACHE   16
-#define BDM_SCAN_DELAY   250     /* ms after the selection stops */
-#define BDM_SCAN_BUDGET  4       /* ms of each frame */
+#define BDM_SCAN_DELAY 250
 
-typedef struct
+static struct
 {
-	char      path[BDS_MAX_PATH];
-	int       size;
+	beuiDemoEntry_t* entry;
+	int size, changedAt;
+	qboolean ready, failed;
 	bdsInfo_t info;
-	int       used;              /* for replacing the oldest */
-} bdmCard_t;
+} bdm_card;
 
-typedef struct
-{
-	char         path[BDS_MAX_PATH];   /* selected demo, "" none */
-	int          size;
-	int          changedAt;         /* trap_Milliseconds of the selection change */
-	const bdmCard_t* card;          /* cached result */
-	qboolean     failed;
-} bdmCardState_t;
-
-static bdmCard_t      bdm_cards[BDM_CARD_CACHE];
-static int            bdm_cardClock;
-static bdmCardState_t bdm_card;
+static void BDM_ResetScan(void);
+static void BDM_StopScan(void);
+static void BDM_ResetQueue(void);
 
 /* --------------------------------------------------------------------- */
 /* reading, filter, sort                                                 */
@@ -514,6 +512,11 @@ static qboolean BDM_IsLocal(const beuiDemoEntry_t* e)
 	return qfalse;
 }
 
+static qboolean BDM_TooShort(const beuiDemoEntry_t* e)
+{
+	return e->done && !e->failed && e->duration > 0 && e->duration / 1000 < bdm.minDuration;
+}
+
 static void BDM_FillList(void)
 {
 	char     clean[256];
@@ -524,6 +527,7 @@ static void BDM_FillList(void)
 
 	bdm.today = BDM_Today();
 	byDays = BDM_FilterDays(&from, &to);
+	bdm.pruneShort = qfalse;
 	bdm.numShown = 0;
 	bdm.numDemos = 0;
 	bdm.numDemosShown = 0;
@@ -534,6 +538,10 @@ static void BDM_FillList(void)
 		if (e->type == BDM_TYPE_DEMO)
 		{
 			bdm.numDemos++;
+			if (BDM_TooShort(e))
+			{
+				continue;
+			}
 			if (byDays && (e->day == BDM_NO_DAY || e->day < from || e->day > to))
 			{
 				continue;
@@ -571,6 +579,7 @@ static void BDM_FillList(void)
 	{
 		BDM_AddDayRows();
 	}
+	BDM_ResetQueue();
 	bdm.dateColDirty = qtrue;
 	Q_strncpyz(bdm.appliedSearch, bdm.search, sizeof(bdm.appliedSearch));
 	bdm.sizeFor = -1;
@@ -582,7 +591,7 @@ static void BDM_FillList(void)
 
 static void BDM_Select(int row)
 {
-	float view = BDM_TABLE_BOTTOM - BDM_TABLE_Y - UIK_TABLE_HEADER_H;   /* the table body */
+	float view = BDM_TABLE_BOTTOM - bdm.tableY - UIK_TABLE_HEADER_H;   /* the table body */
 	float y;
 
 	if (row < 0 || row >= bdm.numShown)
@@ -598,6 +607,52 @@ static void BDM_Select(int row)
 		y = 0.0f;
 	}
 	bdm.table.scroll = bdm.table.target = y;
+}
+
+/* Drop completed short recordings in one pass per batch. Do not sort again
+   or move the viewport when rows above it disappear. */
+static void BDM_PruneShort(void)
+{
+	beuiDemoEntry_t* day = NULL;
+	int first = (int)(bdm.table.scroll / BDM_ROW_H);
+	int selected = bdm.table.selected;
+	int out = 0, above = 0, i;
+
+	bdm.pruneShort = qfalse;
+	for (i = 0; i < bdm.numShown; i++)
+	{
+		beuiDemoEntry_t* e = bdm_shown[i];
+		if (e->type == BDM_TYPE_DAY)
+		{
+			day = e;
+		}
+		if (e->type == BDM_TYPE_DEMO && BDM_TooShort(e))
+		{
+			bdm.numDemosShown--;
+			if (i < first) above++;
+			if (i < selected) bdm.table.selected--;
+			if (day && --day->len == 0)
+			{
+				out--;
+				if (out < first - above) above++;
+				if (out < bdm.table.selected) bdm.table.selected--;
+			}
+			continue;
+		}
+		bdm_shown[out++] = e;
+	}
+	if (out == bdm.numShown)
+	{
+		return;
+	}
+	bdm.numShown = out;
+	if (bdm.table.selected >= out) bdm.table.selected = out - 1;
+	bdm.table.scroll -= above * BDM_ROW_H;
+	bdm.table.target -= above * BDM_ROW_H;
+	if (bdm.table.scroll < 0) bdm.table.scroll = 0;
+	if (bdm.table.target < 0) bdm.table.target = 0;
+	bdm.sizeFor = -1;
+	BDM_ResetQueue();
 }
 
 static void BDM_SaveLevel(void)
@@ -677,6 +732,7 @@ static void BDM_RestoreLastDemo(void)
 
 static void BDM_Reload(void)
 {
+	BDM_ResetScan();
 	BDM_ReadDir();
 	BDM_FillList();
 }
@@ -733,7 +789,7 @@ static void BDM_PlayPath(void)
 {
 	char cmd[300];
 
-	BDS_Stop();
+	BDM_StopScan();
 	/* UIK_CvarSet: with be_menuOverrides it is kept in beconfigs/menu.cfg too */
 	UIK_CvarSet("ui_lastDemo", bdm_playPath);
 	/* cgame: the demo to restart when seeking back, theme of the demo panel */
@@ -870,38 +926,236 @@ static void BDM_UpdateSize(void)
 /* card: scan and cache                                                  */
 /* --------------------------------------------------------------------- */
 
-static const bdmCard_t* BDM_CardFind(const char* path, int size)
-{
-	int i;
+/* Each folder has a bounded append-only cache. Read a few records per
+   frame, retaining just offsets and durations. Full cards are fetched
+   on selection. A negative slot refers to the pending write batch. */
+#define BDM_BATCH 8
+#define BDM_CACHE_LIMIT (2 * BDM_MAX_FILES)
 
-	for (i = 0; i < BDM_CARD_CACHE; i++)
+typedef struct
+{
+	char name[BDS_MAX_PATH];
+	int size;
+	bdsInfo_t info;
+} bdmRecord_t;
+
+static struct
+{
+	char path[BDS_MAX_PATH];
+	fileHandle_t reader;
+	int count, loaded, pending;
+	bdmRecord_t batch[BDM_BATCH];
+	beuiDemoEntry_t* buckets[BDM_MAX_FILES];
+	beuiDemoEntry_t* writes[BDM_BATCH];
+	beuiDemoEntry_t* active;
+	int completed, cursor, nextTick;
+	float scroll;
+	qboolean initialized;
+} scan;
+
+static int BDM_NameHash(const char* name)
+{
+	unsigned hash = 0;
+	while (*name)
 	{
-		if (bdm_cards[i].path[0] && bdm_cards[i].size == size && !Q_stricmp(bdm_cards[i].path, path))
-		{
-			bdm_cards[i].used = ++bdm_cardClock;
-			return &bdm_cards[i];
-		}
+		hash = hash * 33 + (unsigned char)*name++;
 	}
-	return NULL;
+	return hash % BDM_MAX_FILES;
 }
 
-static const bdmCard_t* BDM_CardStore(const char* path, int size)
+static void BDM_Flush(void)
 {
-	bdmCard_t* c = &bdm_cards[0];
-	int        i;
+	fileHandle_t f = 0;
+	int i;
 
-	for (i = 1; i < BDM_CARD_CACHE; i++)
+	if (!scan.pending)
 	{
-		if (bdm_cards[i].used < c->used)
+		return;
+	}
+	trap_FS_FOpenFile(scan.path, &f, scan.count ? FS_APPEND : FS_WRITE);
+	if (f)
+	{
+		trap_FS_Write(scan.batch, scan.pending * sizeof(bdmRecord_t), f);
+		trap_FS_FCloseFile(f);
+	}
+	for (i = 0; i < scan.pending; i++)
+	{
+		if (scan.writes[i]->slot == -(i + 1))
 		{
-			c = &bdm_cards[i];
+			scan.writes[i]->slot = f ? scan.count + i + 1 : 0;
 		}
 	}
-	Q_strncpyz(c->path, path, sizeof(c->path));
-	c->size = size;
-	c->info = *BDS_Info();
-	c->used = ++bdm_cardClock;
-	return c;
+	if (f)
+	{
+		scan.count += scan.pending;
+	}
+	scan.pending = 0;
+}
+
+static void BDM_StopScan(void)
+{
+	BDS_Stop();
+	scan.active = NULL;
+	if (scan.reader)
+	{
+		trap_FS_FCloseFile(scan.reader);
+		scan.reader = 0;
+	}
+	BDM_Flush();
+}
+
+static void BDM_ResetScan(void)
+{
+	BDM_StopScan();
+	memset(&scan, 0, sizeof(scan));
+	memset(&bdm_card, 0, sizeof(bdm_card));
+	memset(bdm_entries, 0, sizeof(bdm_entries));
+}
+
+static int BDM_TimeSpan(const bdsInfo_t* info)
+{
+	return info->firstTime >= 0 && info->lastTime > info->firstTime ?
+	       info->lastTime - info->firstTime : 0;
+}
+
+static void BDM_OpenCache(qboolean rebuild)
+{
+	int i, len;
+
+	scan.initialized = qtrue;
+	if (strlen(bdm_dir) + sizeof("/osp2-v1.cache") > sizeof(scan.path))
+	{
+		return;
+	}
+	Com_sprintf(scan.path, sizeof(scan.path), "%s/osp2-v1.cache", bdm_dir);
+	if (rebuild)
+	{
+		trap_FS_FOpenFile(scan.path, &scan.reader, FS_WRITE);
+		if (scan.reader)
+		{
+			trap_FS_FCloseFile(scan.reader);
+			scan.reader = 0;
+		}
+		return;
+	}
+	len = trap_FS_FOpenFile(scan.path, &scan.reader, FS_READ);
+	if (!scan.reader)
+	{
+		return;
+	}
+	if (len <= 0 || len % sizeof(bdmRecord_t) || len > BDM_CACHE_LIMIT * sizeof(bdmRecord_t))
+	{
+		trap_FS_FCloseFile(scan.reader);
+		scan.reader = 0;
+		return;
+	}
+	scan.count = len / sizeof(bdmRecord_t);
+	for (i = 0; i < bdm.numEntries; i++)
+	{
+		beuiDemoEntry_t* e = &bdm_entries[i];
+		if (e->type == BDM_TYPE_DEMO)
+		{
+			int h = BDM_NameHash(e->name);
+			e->next = scan.buckets[h];
+			scan.buckets[h] = e;
+		}
+	}
+}
+
+static void BDM_ReadCacheBatch(void)
+{
+	int i, n = scan.count - scan.loaded;
+	if (n > BDM_BATCH)
+	{
+		n = BDM_BATCH;
+	}
+	trap_FS_Read(scan.batch, n * sizeof(bdmRecord_t), scan.reader);
+	for (i = 0; i < n; i++)
+	{
+		bdmRecord_t* rec = &scan.batch[i];
+		beuiDemoEntry_t* e;
+		rec->name[sizeof(rec->name) - 1] = 0;
+		for (e = scan.buckets[BDM_NameHash(rec->name)]; e; e = e->next)
+		{
+			if (!strcmp(e->name, rec->name))
+			{
+				e->slot = scan.loaded + i + 1;
+				e->cachedSize = rec->size;
+				e->duration = BDM_TimeSpan(&rec->info);
+				break;
+			}
+		}
+	}
+	scan.loaded += n;
+	if (scan.loaded == scan.count)
+	{
+		trap_FS_FCloseFile(scan.reader);
+		scan.reader = 0;
+	}
+}
+
+static qboolean BDM_LoadCard(beuiDemoEntry_t* e)
+{
+	static bdmRecord_t disk;
+	bdmRecord_t* rec;
+	fileHandle_t f = 0;
+	int i, len;
+
+	if (e->slot < 0)
+	{
+		rec = &scan.batch[-e->slot - 1];
+	}
+	else
+	{
+		len = trap_FS_FOpenFile(scan.path, &f, FS_READ);
+		if (!f)
+		{
+			return qfalse;
+		}
+		if (len < (int)(e->slot * sizeof(disk)) ||
+		        trap_FS_Seek(f, (e->slot - 1) * sizeof(disk), FS_SEEK_SET) < 0)
+		{
+			trap_FS_FCloseFile(f);
+			return qfalse;
+		}
+		trap_FS_Read(&disk, sizeof(disk), f);
+		trap_FS_FCloseFile(f);
+		rec = &disk;
+	}
+	rec->name[sizeof(rec->name) - 1] = 0;
+	if (strcmp(rec->name, e->name) || rec->size != bdm.size)
+	{
+		return qfalse;
+	}
+	bdm_card.info = rec->info;
+	bdm_card.info.map[MAX_QPATH - 1] = 0;
+	bdm_card.info.hostname[sizeof(bdm_card.info.hostname) - 1] = 0;
+	bdm_card.info.message[sizeof(bdm_card.info.message) - 1] = 0;
+	for (i = 0; i < MAX_CLIENTS; i++)
+	{
+		bdm_card.info.players[i].name[BDS_NAME_LEN - 1] = 0;
+		bdm_card.info.players[i].model[BDS_MODEL_LEN - 1] = 0;
+	}
+	return qtrue;
+}
+
+static void BDM_SaveCard(beuiDemoEntry_t* e)
+{
+	bdmRecord_t* rec;
+	if (!scan.path[0])
+	{
+		return;
+	}
+	rec = &scan.batch[scan.pending];
+	Q_strncpyz(rec->name, e->name, sizeof(rec->name));
+	rec->size = e->cachedSize;
+	rec->info = *BDS_Info();
+	scan.writes[scan.pending++] = e;
+	e->slot = -scan.pending;
+	if (scan.pending == BDM_BATCH)
+	{
+		BDM_Flush();
+	}
 }
 
 static qboolean BDM_CardOn(void)
@@ -909,86 +1163,213 @@ static qboolean BDM_CardOn(void)
 	return trap_Cvar_VariableValue("ui_demoCard") != 0.0f;
 }
 
-/* follows the selection, starts and runs the scan; once a frame */
-static void BDM_CardFrame(void)
+/* Walk from the viewport down, wrap around, then cover filtered files. */
+static beuiDemoEntry_t* BDM_NextDemo(void)
 {
-	const beuiDemoEntry_t* e = NULL;
-	char                   path[BDS_MAX_PATH];
-	const int              now = trap_Milliseconds();
-
-	if (bdm.table.selected >= 0 && bdm.table.selected < bdm.numShown)
+	int i;
+	while (scan.cursor < bdm.numShown + bdm.numEntries)
 	{
-		e = bdm_shown[bdm.table.selected];
-	}
-	if (e && e->type == BDM_TYPE_DEMO)
-	{
-		Com_sprintf(path, sizeof(path), "%s/%s", bdm_dir, e->name);
-	}
-	else
-	{
-		path[0] = 0;
-	}
-
-	if (Q_stricmp(path, bdm_card.path) || bdm_card.size != bdm.size)
-	{
-		Q_strncpyz(bdm_card.path, path, sizeof(bdm_card.path));
-		bdm_card.size      = bdm.size;
-		bdm_card.changedAt = now;
-		bdm_card.failed    = qfalse;
-		bdm_card.card      = path[0] ? BDM_CardFind(path, bdm.size) : NULL;
-		if (BDS_State() == BDS_RUNNING && Q_stricmp(BDS_Path(), path))
+		beuiDemoEntry_t* e;
+		i = scan.cursor++;
+		if (i < bdm.numShown)
 		{
-			BDS_Stop();
+			int first = bdm.table.scroll > 0 ? (int)(bdm.table.scroll / BDM_ROW_H) : 0;
+			e = bdm_shown[(i + first) % bdm.numShown];
+		}
+		else
+		{
+			e = &bdm_entries[i - bdm.numShown];
+		}
+		if (e->type == BDM_TYPE_DEMO && !e->done)
+		{
+			return e;
 		}
 	}
+	return NULL;
+}
 
-	if (!bdm_card.path[0] || bdm_card.card || bdm_card.failed || !BDM_CardOn() ||
-	        trap_Cvar_VariableValue("ui_demoScan") == 0.0f)
+static void BDM_Finish(beuiDemoEntry_t* e, qboolean failed)
+{
+	if (!e->done)
+	{
+		scan.completed++;
+	}
+	e->done = qtrue;
+	e->failed = failed;
+	if (BDM_TooShort(e))
+	{
+		bdm.pruneShort = qtrue;
+	}
+	if (e == bdm_card.entry)
+	{
+		bdm_card.failed = failed;
+	}
+}
+
+static void BDM_UpdateSelection(void)
+{
+	beuiDemoEntry_t* selected = NULL;
+	BDM_UpdateSize();
+
+	if (bdm.table.selected >= 0 && bdm.table.selected < bdm.numShown &&
+	        bdm_shown[bdm.table.selected]->type == BDM_TYPE_DEMO)
+	{
+		selected = bdm_shown[bdm.table.selected];
+	}
+	if (selected != bdm_card.entry || bdm.size != bdm_card.size)
+	{
+		bdm_card.entry = selected;
+		bdm_card.size = bdm.size;
+		bdm_card.changedAt = trap_Milliseconds();
+		bdm_card.ready = qfalse;
+		bdm_card.failed = selected && selected->failed;
+	}
+}
+
+static void BDM_CardFrame(void)
+{
+	const int now = trap_Milliseconds();
+	int checked = 0;
+	int speed, budget, maxBlocks;
+	beuiDemoEntry_t* selected;
+	beuiDemoEntry_t* e;
+	char path[BDS_MAX_PATH];
+	qboolean foreground;
+	bdsState_t state;
+
+	BDM_UpdateSelection();
+	selected = bdm_card.entry;
+	if (!bdm.numDemos)
+	{
+		return;
+	}
+	if (!scan.initialized)
+	{
+		BDM_OpenCache(qfalse);
+	}
+	if (scan.reader)
+	{
+		BDM_ReadCacheBatch();
+		return;
+	}
+	if (scan.scroll != bdm.table.scroll)
+	{
+		scan.scroll = bdm.table.scroll;
+		scan.cursor = 0;
+	}
+	/* Focus changes only affect the next job. Never rewind an open demo
+	   or suspend its reads while the user moves through the list. */
+	foreground = selected && !bdm_card.failed && !bdm_card.ready &&
+	             (!selected->done || BDM_CardOn() || selected->cachedSize != bdm.size);
+	if (foreground && selected->slot && selected->cachedSize == bdm.size &&
+	        BDM_LoadCard(selected))
+	{
+		bdm_card.ready = qtrue;
+		BDM_Finish(selected, qfalse);
+		foreground = qfalse;
+	}
+	if (scan.active)
+	{
+		foreground = scan.active == selected;
+	}
+	else if (!foreground && (!bdm.autoScan || scan.completed == bdm.numDemos))
+	{
+		BDM_Flush();
+		return;
+	}
+	else if (!bdm.autoScan && now - bdm_card.changedAt < BDM_SCAN_DELAY)
 	{
 		return;
 	}
 
-	if (Q_stricmp(BDS_Path(), bdm_card.path))
+	/* A moving selection gets queue priority without raising the CPU budget. */
+	speed = foreground && now - bdm_card.changedAt >= BDM_SCAN_DELAY ?
+	        2 : (int)trap_Cvar_VariableValue("ui_demoScanSpeed");
+	budget = speed >= 2 ? 2 : 1;
+	maxBlocks = speed <= 0 ? 256 : speed == 1 ? 512 : 1024;
+	if (!foreground)
 	{
-		if (now - bdm_card.changedAt < BDM_SCAN_DELAY)
+		if (now < scan.nextTick)
 		{
 			return;
 		}
-		if (!BDS_Begin(bdm_card.path, BDS_INFO))
+		scan.nextTick = now + (speed <= 0 ? 20 : speed == 1 ? 8 : 4);
+	}
+	e = scan.active;
+	/* Validate several warm entries per slice, stopping on the first
+	   clock change. A cache miss keeps the same open handle for parsing. */
+	while (!scan.active)
+	{
+		e = foreground ? selected : BDM_NextDemo();
+		if (!e)
 		{
-			bdm_card.failed = qtrue;
+			return;
+		}
+		if (strlen(bdm_dir) + e->len + 2 > sizeof(path))
+		{
+			BDM_Finish(e, qtrue);
+			return;
+		}
+		Com_sprintf(path, sizeof(path), "%s/%s", bdm_dir, e->name);
+		if (!BDS_Begin(path, BDS_INFO))
+		{
+			BDM_Finish(e, qtrue);
 			BDS_Stop();
+			return;
+		}
+		if (!foreground && e->slot && e->cachedSize == BDS_FileSize())
+		{
+			BDM_Finish(e, qfalse);
+			BDS_Stop();
+			if (++checked >= BDM_BATCH || trap_Milliseconds() != now)
+			{
+				return;
+			}
+			continue;
+		}
+		e->slot = 0;
+		e->duration = 0;
+		e->cachedSize = BDS_FileSize();
+		scan.active = e;
+		if (trap_Milliseconds() != now)
+		{
 			return;
 		}
 	}
-
-	switch (BDS_Tick(BDM_SCAN_BUDGET))
+	state = BDS_TickLimited(budget, maxBlocks);
+	if (state != BDS_RUNNING)
 	{
-		case BDS_DONE:
-			bdm_card.card = BDM_CardStore(bdm_card.path, bdm_card.size);
-			BDS_Stop();
-			break;
-		case BDS_ERROR:
-			bdm_card.failed = qtrue;
-			BDS_Stop();
-			break;
-		default:
-			break;
+		const bdsInfo_t* info = BDS_Info();
+		qboolean failed = state != BDS_DONE || (!info->map[0] && !info->lastTime);
+		if (!failed)
+		{
+			e->duration = BDM_TimeSpan(info);
+			BDM_SaveCard(e);
+			if (e == selected)
+			{
+				bdm_card.info = *info;
+				bdm_card.ready = qtrue;
+			}
+		}
+		BDM_Finish(e, failed);
+		BDS_Stop();
+		scan.active = NULL;
 	}
 }
 
-/* what is known about the selected demo: cached, or read so far; NULL none */
 static const bdsInfo_t* BDM_CardInfo(void)
 {
-	if (bdm_card.card)
+	if (bdm_card.ready)
 	{
-		return &bdm_card.card->info;
+		return &bdm_card.info;
 	}
-	if (bdm_card.path[0] && BDS_State() == BDS_RUNNING && !Q_stricmp(BDS_Path(), bdm_card.path))
-	{
-		return BDS_Info();
-	}
-	return NULL;
+	return scan.active && scan.active == bdm_card.entry ? BDS_Info() : NULL;
+}
+
+
+static void BDM_ResetQueue(void)
+{
+	scan.cursor = 0;
 }
 
 /* --------------------------------------------------------------------- */
@@ -1020,7 +1401,7 @@ static const char* BDM_Duration(int ms)
 	{
 		return va("%d:%02d:%02d", s / 3600, (s / 60) % 60, s % 60);
 	}
-	return va("%d:%02d", s / 60, s % 60);
+	return va("%02d:%02d", s / 60, s % 60);
 }
 
 static float BDM_InfoLine(float x, float y, float w, const char* label, const char* value)
@@ -1140,7 +1521,7 @@ static void BDM_CardDraw(const uikRect_t* r)
 	}
 
 	info     = BDM_CardInfo();
-	scanning = (!bdm_card.card && !bdm_card.failed && trap_Cvar_VariableValue("ui_demoScan") != 0.0f);
+	scanning = (!bdm_card.ready && !bdm_card.failed);
 	if (info && !info->map[0])
 	{
 		info = NULL;   /* the gamestate is not read yet */
@@ -1183,7 +1564,7 @@ static void BDM_CardDraw(const uikRect_t* r)
 	}
 	if (scanning)
 	{
-		const float p = BDS_State() == BDS_RUNNING ? BDS_Progress() : 0.0f;
+		const float p = scan.active && scan.active == bdm_card.entry ? BDS_Progress() : 0.0f;
 		UIK_FillRect(x, y - 8.0f, BEUI_CARD_SHOT_W * p, 2.0f, uik_theme.accent);
 	}
 
@@ -1216,9 +1597,9 @@ static void BDM_CardDraw(const uikRect_t* r)
 				}
 			}
 		}
-		if (info->lastTime > info->firstTime)
+		if (BDM_TimeSpan(info))
 		{
-			Com_sprintf(time, sizeof(time), "%s%s", BDM_Duration(info->lastTime - info->firstTime), scanning ? " .." : "");
+			Com_sprintf(time, sizeof(time), "%s%s", BDM_Duration(BDM_TimeSpan(info)), scanning ? " .." : "");
 		}
 		else
 		{
@@ -1450,6 +1831,21 @@ static void BDM_Cell(int row, int col, const uikRect_t* cell, qboolean selected,
 			}
 			UIK_TableCellText(cell, name, c, UIK_COL_MATCH);
 			break;
+
+		case BDM_COL_DURATION:
+		{
+			const char* duration = "-";
+			if (e->done && !e->failed && e->duration)
+			{
+				duration = BDM_Duration(e->duration);
+			}
+			else if (!e->done && (bdm.autoScan || e == bdm_card.entry))
+			{
+				duration = "...";
+			}
+			UIK_TableCellText(cell, duration, uik_theme.textDim, UIK_COL_RIGHT);
+			break;
+		}
 
 		case BDM_COL_TYPE:
 			if (BDM_BaseLen(e) < e->len)
@@ -1898,15 +2294,121 @@ static int BDM_CvarSource(void)
 	return (int)trap_Cvar_VariableValue("ui_demoSource") & BDM_SOURCE_BITS;
 }
 
+/* Integer seconds, M:SS, H:MM:SS or a single unit. Limit the result to
+   the range of the millisecond timestamps used by the demo parser. */
+#define BDM_MAX_SECONDS 2147483
+
+static int BDM_ParseDuration(const char* text)
+{
+	int n = 0, fields = 0, value = 0, digits = 0, scale = 1;
+
+	if (!*text) return 0;
+	for (;; text++)
+	{
+		if (*text >= '0' && *text <= '9')
+		{
+			n = n * 10 + *text - '0';
+			if (n > BDM_MAX_SECONDS) return -1;
+			digits++;
+			continue;
+		}
+		if (!digits || (fields && (digits != 2 || n >= 60))) return -1;
+		value = value * 60 + n;
+		if (value > BDM_MAX_SECONDS) return -1;
+		if (!*text) return value;
+		if (*text == ':' && fields < 2)
+		{
+			fields++;
+			n = digits = 0;
+			continue;
+		}
+		if (fields || text[1]) return -1;
+		if (*text == 'm' || *text == 'M') scale = 60;
+		else if (*text == 'h' || *text == 'H') scale = 3600;
+		else if (*text != 's' && *text != 'S') return -1;
+		return value <= BDM_MAX_SECONDS / scale ? value * scale : -1;
+	}
+}
+
+static int BDM_CvarDuration(void)
+{
+	float seconds = trap_Cvar_VariableValue("ui_demoMinDuration");
+	return seconds > 0 && seconds <= BDM_MAX_SECONDS ? (int)seconds : 0;
+}
+
+static void BDM_FormatMinimum(int seconds)
+{
+	Q_strncpyz(bdm.minText, seconds ? BDM_Duration(seconds * 1000) : "", sizeof(bdm.minText));
+}
+
+static void BDM_CommitMinimum(void)
+{
+	int seconds = BDM_ParseDuration(bdm.minText);
+
+	if (seconds >= 0 && seconds != bdm.minDuration)
+	{
+		UIK_CvarSet("ui_demoMinDuration", va("%d", seconds));
+	}
+	BDM_FormatMinimum(seconds < 0 ? bdm.minDuration : seconds);
+	bdm.minEditing = qfalse;
+}
+
+static void BDM_DrawMinimum(float right, float y)
+{
+	uikRect_t r;
+	uikId_t clear = UIK_Id("clearMinimum");
+	uikId_t field = UIK_Id("minimum");
+	qboolean focused;
+	const char* tip = "Hide shorter demos. Enter seconds, 2:30, 5m or 1h. Unknown durations stay visible.";
+
+	r.x = right - 78.0f;
+	r.y = y;
+	r.w = 62.0f;
+	r.h = 14.0f;
+	UIK_Text(r.x - 5.0f, y + 7.0f, "Min duration", UIK_TEXT_SMALL, uik_theme.textDim, UIK_ALIGN_RIGHT | UIK_VCENTER);
+	if (UIK_CenteredTextField("minimum", bdm.minText, sizeof(bdm.minText), &r, "00:00"))
+	{
+		bdm.minEditing = qtrue;
+	}
+	focused = UIK_HasFocus(field);
+	if (bdm.minEditing && !focused)
+	{
+		BDM_CommitMinimum();
+	}
+	if (focused && BDM_ParseDuration(bdm.minText) < 0)
+	{
+		tip = "Use seconds, M:SS, H:MM:SS, 5m or 1h.";
+		UIK_FillRect(r.x + 2, r.y + r.h - 1, r.w - 4, 1, uik_theme.accent);
+	}
+	UIK_TooltipArea(&r, tip);
+	if (bdm.minDuration)
+	{
+		r.x = right - 14.0f;
+		r.w = 14.0f;
+		if (UIK_ClickNav(clear, &r))
+		{
+			bdm.minText[0] = 0;
+			BDM_CommitMinimum();
+			UIK_SetFocus(0);
+		}
+		UIK_Icon(UIK_ICON_CLOSE, r.x + 2, y + 2, 10, 10, UIK_IsHot(clear) ? uik_theme.accent : uik_theme.textDim);
+		UIK_TooltipArea(&r, "Clear minimum duration.");
+	}
+}
+
+
 /* the sort, the filter preset or the servers were changed outside (dropdown, settings): list again */
 static void BDM_SyncCvars(void)
 {
 	const int s = BDM_CvarSort();
 	const int f = BDM_CvarFilter();
 	const int src = BDM_CvarSource();
+	const int seconds = BDM_CvarDuration();
 
-	if (s != bdm.sort || src != bdm.source || (bdm_filter != BDM_FILTER_RANGE && f != bdm_filter))
+	if (seconds != bdm.minDuration || s != bdm.sort || src != bdm.source || (bdm_filter != BDM_FILTER_RANGE && f != bdm_filter))
 	{
+		bdm.minDuration = seconds;
+		if (!bdm.minEditing) BDM_FormatMinimum(seconds);
 		bdm.sort = s;
 		bdm.source = src;
 		if (bdm_filter != BDM_FILTER_RANGE)
@@ -1922,8 +2424,11 @@ static void BDM_SyncCvars(void)
 static void BDM_Init(void)
 {
 	memset(&bdm, 0, sizeof(bdm));
+	bdm.tableY = BDM_TABLE_Y;
 	bdm.sort = BDM_CvarSort();
 	bdm.source = BDM_CvarSource();
+	bdm.minDuration = BDM_CvarDuration();
+	BDM_FormatMinimum(bdm.minDuration);
 	if (bdm_filter < 0)
 	{
 		char  last[256];
@@ -1945,8 +2450,6 @@ static void BDM_Init(void)
 	bdm.sizeFor = -1;
 
 	bdm_level = BDM_Depth();
-	bdm_card.path[0] = 0;
-	bdm_card.card = NULL;
 	BEUI_Maps_LoadLocal();
 	BDM_Reload();
 	if (bdm_level == 0 || !bdm.numEntries)
@@ -1969,7 +2472,8 @@ static void BDM_Init(void)
 
 static void BDM_Shutdown(void)
 {
-	BDS_Stop();
+	if (bdm.minEditing) BDM_CommitMinimum();
+	BDM_StopScan();
 }
 
 /*
@@ -2052,25 +2556,25 @@ static qboolean BDM_DrawFilterRow(float x0, float x1, float y)
 	UIK_PopId();
 	UIK_TooltipArea(&r, "Pick days in the calendar. A double click picks one day.");
 
-	/* sort, at the right edge */
+	/* Keep duration immediately left of the server dropdown even on 4:3. */
+	bdm.tableY = BDM_TABLE_Y;
 	r.w = 92.0f;
 	r.h = 14.0f;
 	r.x = x1 - r.w;
-	r.y = y;
-	if (r.x > x + w + 40.0f)
+	if (r.x - UIK_TextWidth("Sort", UIK_TEXT_SMALL) - 12.0f - 100.0f - 8.0f
+	        - 78.0f - 5.0f - UIK_TextWidth("Min duration", UIK_TEXT_SMALL) < x + w + 8.0f)
 	{
-		UIK_Text(r.x - 6.0f, y + 7.0f, "Sort", UIK_TEXT_SMALL, uik_theme.textDim, UIK_ALIGN_RIGHT | UIK_VCENTER);
-		UIK_CvarDropdown("ui_demoSort", sortValues, sortNames, ARRAY_LEN(sortValues), &r);
-
-		/* servers filter, left of Sort */
-		r.w = 100.0f;
-		r.x -= UIK_TextWidth("Sort", UIK_TEXT_SMALL) + 12.0f + r.w;
-		if (r.x > x + w + 12.0f)
-		{
-			UIK_CvarFlagsDropdown("ui_demoSource", &bdm_sourceSet, &r);
-			UIK_TooltipArea(&r, "Demos of internet servers and of the local game (localhost). Right click: all servers.");
-		}
+		y += 20.0f;
+		bdm.tableY += 20.0f;
 	}
+	r.y = y;
+	UIK_Text(r.x - 6.0f, y + 7.0f, "Sort", UIK_TEXT_SMALL, uik_theme.textDim, UIK_ALIGN_RIGHT | UIK_VCENTER);
+	UIK_CvarDropdown("ui_demoSort", sortValues, sortNames, ARRAY_LEN(sortValues), &r);
+	r.w = 100.0f;
+	r.x -= UIK_TextWidth("Sort", UIK_TEXT_SMALL) + 12.0f + r.w;
+	UIK_CvarFlagsDropdown("ui_demoSource", &bdm_sourceSet, &r);
+	UIK_TooltipArea(&r, "Demos of internet servers and of the local game (localhost). Right click: all servers.");
+	BDM_DrawMinimum(r.x - 8.0f, y);
 	UIK_PopId();
 	return qfalse;
 }
@@ -2083,13 +2587,24 @@ static void BDM_Draw(void)
 	float     y;
 	qboolean  canPlay;
 	qboolean  slashFocus = qfalse;
+	qboolean  editing = !UIK_HasFocus(0);
 
 	x0 = BEUI_X0();
 	x1 = BEUI_X1();
 	BDM_SyncCvars();
 	BEUI_Maps_Frame();
-	BDM_UpdateSize();
+	bdm.autoScan = trap_Cvar_VariableValue("ui_demoScan") == 2;
+	if (UIK_KeyPressed(K_F5))
+	{
+		BDM_Reload();
+		BDM_OpenCache(qtrue);
+	}
 	BDM_CardFrame();
+	if (bdm.pruneShort)
+	{
+		BDM_PruneShort();
+		BDM_UpdateSelection();
+	}
 
 	/* hotkeys */
 	if (UIK_CtrlDown() && (UIK_KeyPressed('f') || UIK_KeyPressed('F')))
@@ -2177,7 +2692,7 @@ static void BDM_Draw(void)
 	}
 
 	/* table */
-	y = BDM_TABLE_Y;
+	y = bdm.tableY;
 	r.x = x0;
 	r.y = y;
 	r.w = x1 - x0;
@@ -2211,6 +2726,7 @@ static void BDM_Draw(void)
 	if (!bdm.numDemosShown && bdm.numShown <= (bdm_level > 0 ? 1 : 0))
 	{
 		UIK_Text((r.x + r.x + r.w) * 0.5f, r.y + 40.0f,
+		         bdm.minDuration && bdm.numDemos ? "No demos match these filters" :
 		         bdm.search[0] ? "No demos matching your search" :
 		         bdm_filter != BDM_FILTER_ALL && bdm.numDemos ? "No demos in this period" :
 		         bdm.source == BDM_SOURCE_NET && bdm.numDemos ? "No localhost demos" :
@@ -2235,7 +2751,7 @@ static void BDM_Draw(void)
 		BDM_FillList();
 		BDM_SelectFirstDemo();
 	}
-	else if (bdm.table.activated >= 0)
+	else if (!editing && bdm.table.activated >= 0)
 	{
 		BDM_Activate(bdm.table.activated);
 		return;
@@ -2262,6 +2778,8 @@ static void BDM_Draw(void)
 	if (bdm.numDemos)
 	{
 		UIK_Text(r.x + r.w + 10.0f, r.y + r.h * 0.5f,
+		         scan.completed < bdm.numDemos && bdm.autoScan ?
+		         va("Scanning demos %d/%d", scan.completed, bdm.numDemos) :
 		         bdm.numDemosShown == bdm.numDemos ? va("%d demo%s", bdm.numDemos, bdm.numDemos == 1 ? "" : "s") :
 		         va("%d of %d demos", bdm.numDemosShown, bdm.numDemos),
 		         UIK_TEXT_SMALL, uik_theme.textDim, UIK_VCENTER);

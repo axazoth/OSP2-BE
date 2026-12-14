@@ -96,9 +96,11 @@ UI_CVAR(ui_cdkeychecked, "ui_cdkeychecked", "1", CVAR_ROM)
 
 UI_CVAR(ui_lastDemo, "ui_lastDemo", "", CVAR_ARCHIVE | CVAR_NOTABCOMPLETE)
 UI_CVAR(ui_demoCard, "ui_demoCard", "1", CVAR_ARCHIVE)
-UI_CVAR(ui_demoScan, "ui_demoScan", "1", CVAR_ARCHIVE)
+UI_CVAR(ui_demoScan, "ui_demoScan", "2", CVAR_ARCHIVE)
+UI_CVAR(ui_demoScanSpeed, "ui_demoScanSpeed", "2", CVAR_ARCHIVE)
 UI_CVAR(ui_demoSort, "ui_demoSort", "3", CVAR_ARCHIVE)
 UI_CVAR(ui_demoDateFilter, "ui_demoDateFilter", "0", CVAR_ARCHIVE)
+UI_CVAR(ui_demoMinDuration, "ui_demoMinDuration", "0", CVAR_ARCHIVE)
 UI_CVAR(ui_demoSource, "ui_demoSource", "0", CVAR_ARCHIVE)
 UI_CVAR(ui_beDemo, "ui_beDemo", "", CVAR_TEMP | CVAR_NOTABCOMPLETE)
 

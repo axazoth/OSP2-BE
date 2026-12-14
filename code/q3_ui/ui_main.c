@@ -304,6 +304,13 @@ void UI_UpdateCvars(void)
 	{
 		trap_Cvar_Update(cv->vmCvar);
 	}
+
+	/* Older configs could disable even the selected demo's card. */
+	if (ui_demoScan.value != 1 && ui_demoScan.value != 2)
+	{
+		trap_Cvar_Set("ui_demoScan", "1");
+		trap_Cvar_Update(&ui_demoScan);
+	}
 }
 
 

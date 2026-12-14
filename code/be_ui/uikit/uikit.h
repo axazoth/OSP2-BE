@@ -504,6 +504,7 @@ qboolean UIK_TextButton(const char* label, float x, float y, uikTextSize_t size,
 qboolean UIK_ChangedDot(float cx, float y, float h, const char* defText);
 
 /* text field; returns qtrue when the text changed */
+qboolean UIK_CenteredTextField(const char* id, char* buf, int size, const uikRect_t* r, const char* placeholder);
 qboolean UIK_TextField(const char* id, char* buf, int size, const uikRect_t* r, const char* placeholder);
 
 /* cvar-bound rows; return qtrue when the cvar was changed */

@@ -122,6 +122,10 @@ static const uikFlag_t b_cg_autoaction[] =
 static const uikFlagSet_t f_cg_autoaction = { b_cg_autoaction, ARRAY_LEN(b_cg_autoaction), 0, 0, 0, 4, 0, 0 };
 static const char* const v_cg_demopanel[] = { "0", "1", "2" };
 static const char* const n_cg_demopanel[] = { "Off", "On, hides itself", "On, always shown" };
+static const char* const v_ui_demoscan[] = { "1", "2" };
+static const char* const n_ui_demoscan[] = { "Selected only", "Automatic" };
+static const char* const v_ui_demoscanspeed[] = { "0", "1", "2" };
+static const char* const n_ui_demoscanspeed[] = { "Low", "Normal", "Fast" };
 static const char* const v_ui_demosort[] = { "3", "4", "1", "2", "0" };
 static const char* const n_ui_demosort[] = { "Newest first", "Oldest first", "Name A-Z", "Name Z-A", "Unsorted" };
 static const char* const v_ui_demodatefilter[] = { "0", "1", "2", "3", "4" };
@@ -784,7 +788,8 @@ const beuiSetting_t beui_settings[] =
 	BES_CHK("Demo card in DEMOS", "ui_demoCard", 0),
 	BES_CMB("Sort in DEMOS", "ui_demoSort", v_ui_demosort, n_ui_demosort, 0),
 	BES_CMB("Dates in DEMOS", "ui_demoDateFilter", v_ui_demodatefilter, n_ui_demodatefilter, 0),
-	BES_CHK("Read demos for the card", "ui_demoScan", BES_F_ADV),
+	BES_CMB("Scan demos", "ui_demoScan", v_ui_demoscan, n_ui_demoscan, 0),
+	BES_CMB("Background scan speed", "ui_demoScanSpeed", v_ui_demoscanspeed, n_ui_demoscanspeed, BES_F_ADV),
 	BES_GRP("Hits & Prediction"),
 	BES_FLG("Instant hits", "cg_predictHitscan", &f_cg_predicthitscan, 0),
 	BES_CMB("Instant shots", "cg_delag", v_cg_delag, n_cg_delag, 0),

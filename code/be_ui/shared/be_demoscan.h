@@ -80,6 +80,8 @@ typedef struct
 qboolean          BDS_Begin(const char* path, bdsMode_t mode);
 /* parse until the budget (ms) is used; returns the state */
 bdsState_t        BDS_Tick(int budgetMs);
+bdsState_t        BDS_TickLimited(int budgetMs, int maxBlocks);
+int               BDS_FileSize(void);
 void              BDS_Stop(void);
 bdsState_t        BDS_State(void);
 const char*       BDS_Path(void);

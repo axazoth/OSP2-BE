@@ -343,19 +343,31 @@ qboolean UIK_TextButton(const char* label, float x, float y, uikTextSize_t size,
 /* text field (editing lives in uik_textedit.c)                          */
 /* --------------------------------------------------------------------- */
 
-qboolean UIK_TextField(const char* idStr, char* buf, int size, const uikRect_t* r, const char* placeholder)
+static qboolean uik_TextField(const char* idStr, char* buf, int size, const uikRect_t* r, const char* placeholder, float pad)
 {
 	uikId_t id;
 	int     result;
 
 	id = UIK_Id(idStr);
 	UIK_NavItemText(id, r);
-	result = UIK_EditText(id, buf, size, r, placeholder);
+	result = UIK_EditTextPad(id, buf, size, r, placeholder, pad, 0.0f);
 	if (result & UIK_EDIT_ENTER)
 	{
 		UIK_SetFocus(0);
 	}
 	return (result & UIK_EDIT_CHANGED) ? qtrue : qfalse;
+}
+
+qboolean UIK_TextField(const char* id, char* buf, int size, const uikRect_t* r, const char* placeholder)
+{
+	return uik_TextField(id, buf, size, r, placeholder, 0.0f);
+}
+
+qboolean UIK_CenteredTextField(const char* id, char* buf, int size, const uikRect_t* r, const char* placeholder)
+{
+	const char* text = buf[0] || !placeholder ? buf : placeholder;
+	float pad = (r->w - 8.0f - UIK_TextWidthRaw(text, UIK_TEXT_NORMAL)) * 0.5f;
+	return uik_TextField(id, buf, size, r, placeholder, pad > 0 ? pad : 0);
 }
 
 /* --------------------------------------------------------------------- */
