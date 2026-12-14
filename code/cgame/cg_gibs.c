@@ -17,6 +17,77 @@ CG_LaunchGib, the trail by CG_BloodTrail.
 */
 #include "cg_local.h"
 
+// ElectroGib uses the Quake-Live-Arena defaults. Only the spheres collide.
+#define ELECTRO_COUNT 15
+#define ELECTRO_TIME 1000
+
+void CG_ElectroSpark(const vec3_t origin, const vec3_t velocity, int start, int duration)
+{
+	localEntity_t* le = CG_SmokePuff(origin, velocity, 3.5f, 1, 1, 1, 1,
+	                                duration, start, 0, LEF_PUFF_DONT_SCALE,
+	                                cgs.media.electroTracer);
+	le->refEntity.rotation = 0;
+}
+
+static void GibsElectro(const vec3_t origin, const vec3_t push)
+{
+	int i;
+	vec3_t dir, point, velocity;
+	localEntity_t* le;
+
+	if (VectorNormalize2(push, dir) == 0 || dir[2] < -0.99f)
+	{
+		VectorSet(dir, 0, 0, 1);
+	}
+	else
+	{
+		dir[2] += 0.6f;
+		VectorNormalize(dir);
+	}
+
+	le = CG_AllocLocalEntity();
+	le->leType = LE_SPRITE_EXPLOSION;
+	le->startTime = cg.time;
+	le->endTime = cg.time + 500;
+	le->lifeRate = 1.0f / 500;
+	le->refEntity.reType = RT_SPRITE;
+	le->refEntity.shaderTime = cg.time * 0.001f;
+	le->refEntity.customShader = cgs.media.electroFlash;
+	AxisClear(le->refEntity.axis);
+	VectorCopy(origin, le->refEntity.origin);
+	le->refEntity.origin[2] += 16;
+
+	for (i = 0; i < ELECTRO_COUNT; i++)
+	{
+		float speed = 600 + crandom() * 250;
+		le = CG_AllocLocalEntity();
+		le->leType = LE_FRAGMENT;
+		le->leMarkType = LEMT_ELECTRO;
+		le->leBounceSoundType = LEBS_ELECTRO;
+		le->bounceFactor = 0.6f;
+		le->startTime = cg.time;
+		le->endTime = cg.time + ELECTRO_TIME;
+		le->pos.trType = TR_GRAVITY;
+		le->pos.trTime = cg.time;
+		VectorCopy(origin, le->pos.trBase);
+		VectorScale(dir, speed, le->pos.trDelta);
+		le->pos.trDelta[0] += crandom() * 250;
+		le->pos.trDelta[1] += crandom() * 250;
+		AxisClear(le->refEntity.axis);
+		le->refEntity.hModel = cgs.media.electroSphere;
+		VectorCopy(origin, le->refEntity.origin);
+	}
+
+	for (i = 0; i < ELECTRO_COUNT; i++)
+	{
+		VectorCopy(origin, point);
+		point[0] += crandom() * 30;
+		point[1] += crandom() * 30;
+		VectorSet(velocity, dir[0] * 187.5f, dir[1] * 187.5f, 125 + crandom() * 75);
+		CG_ElectroSpark(point, velocity, cg.time, ELECTRO_TIME);
+	}
+}
+
 /* the burst of the stock gibs: GIB_VELOCITY and GIB_JUMP of cg_effects.c */
 #define GIBS_BURST          250
 #define GIBS_JUMP           250
@@ -595,6 +666,14 @@ void CG_LaunchGibs(vec3_t playerOrigin, const entityState_t* es, qboolean frozen
 	}
 
 	snap = GibsSnapshot(es, playerOrigin, speed);
+	// OSP sends the killer number in eventParm, not a direction byte.
+	VectorClear(push);
+	blast = GibsBlast(snap, playerOrigin, es->number, push);
+	if (cg_newGibs.integer == 2 && !frozen)
+	{
+		GibsElectro(playerOrigin, push);
+		return;
+	}
 
 	// The frame of the pieces is the body: where it looks, and how it stands.
 	// A corpse lies, which its legs say with a death animation: on its back
@@ -619,8 +698,6 @@ void CG_LaunchGibs(vec3_t playerOrigin, const entityState_t* es, qboolean frozen
 	VectorSet(angles, 0.0f, (float)yaw, 0.0f);
 	AngleVectors(angles, forward, right, NULL);
 
-	VectorClear(push);
-	blast = GibsBlast(snap, playerOrigin, es->number, push);
 	if (blast)
 	{
 		GibsSpeedBefore(snap, es->number, speed);
@@ -1069,7 +1146,7 @@ void CG_GibsHitBlood(const vec3_t point, int victim, int weapon)
 	vec4_t          color;
 	int             drops;
 
-	if (!cg_newGibs.integer)
+	if (cg_newGibs.integer != 1)
 	{
 		return;
 	}
@@ -1139,7 +1216,7 @@ void CG_GibsRailBlood(vec3_t from, vec3_t to, int shooter)
 	float               top;
 	int                 i, legs;
 
-	if (!cg_newGibs.integer)
+	if (cg_newGibs.integer != 1)
 	{
 		return;
 	}
@@ -1186,7 +1263,7 @@ void CG_GibsRailHit(vec3_t from, vec3_t to, int victim)
 	float           top;
 	int             legs;
 
-	if (!cg_newGibs.integer)
+	if (cg_newGibs.integer != 1)
 	{
 		return;
 	}

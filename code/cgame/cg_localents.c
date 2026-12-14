@@ -235,9 +235,9 @@ void CG_FragmentBounceMark(localEntity_t* le, trace_t* trace)
 			}
 		}
 	}
-	else if (le->leMarkType == LEMT_BURN)
+	else if (le->leMarkType == LEMT_BURN || le->leMarkType == LEMT_ELECTRO)
 	{
-		radius = 8 + (rand() & 15);
+		radius = le->leMarkType == LEMT_ELECTRO ? 5 : 8 + (rand() & 15);
 		CG_ImpactMark(cgs.media.burnMarkShader, trace->endpos, trace->plane.normal, random() * 360,
 		              1, 1, 1, 1, qtrue, radius, qfalse, qfalse);
 	}
@@ -274,6 +274,14 @@ void CG_FragmentBounceSound(localEntity_t* le, trace_t* trace)
 				s = cgs.media.gibBounce3Sound;
 			}
 			trap_S_StartSound(trace->endpos, ENTITYNUM_WORLD, CHAN_AUTO, s);
+		}
+	}
+	else if (le->leBounceSoundType == LEBS_ELECTRO)
+	{
+		if (rand() & 1)
+		{
+			trap_S_StartSound(trace->endpos, ENTITYNUM_WORLD, CHAN_AUTO,
+			                  cgs.media.electroBounce[rand() % ARRAY_LEN(cgs.media.electroBounce)]);
 		}
 	}
 	else if (le->leBounceSoundType == LEBS_BRASS)
@@ -401,6 +409,24 @@ void CG_AddFragment(localEntity_t* le)
 		}
 
 		CG_AddFragmentToScene(le);
+
+		// The first impact clears the mark type and ends the spark trail.
+		if (le->leMarkType == LEMT_ELECTRO)
+		{
+			const vec3_t drift = {0, 0, 40};
+			vec3_t point;
+			int from = cg.time - cg.frametime;
+			int t;
+			if (from < le->startTime)
+			{
+				from = le->startTime;
+			}
+			for (t = (from / 50 + 1) * 50; t <= cg.time; t += 50)
+			{
+				BG_EvaluateTrajectory(&le->pos, t, point);
+				CG_ElectroSpark(point, drift, t, 1000 / 3);
+			}
+		}
 
 		// add a blood trail
 		if (cg_gibs.integer && le->leBounceSoundType == LEBS_BLOOD)

@@ -1733,7 +1733,12 @@ void CG_EntityEvent(centity_t* cent, vec3_t position)
 			// not be played when someone is gibbed while just carrying the kamikaze
 			if (!(es->eFlags & EF_KAMIKAZE))
 			{
-				trap_S_StartSound(NULL, es->number, CHAN_BODY, cgs.media.gibSound);
+				sfxHandle_t sound = cgs.media.gibSound;
+				if (cg_newGibs.integer == 2 && !frozen)
+				{
+					sound = cgs.media.electroBurst[(rand() & 4) ? 1 : 0];
+				}
+				trap_S_StartSound(NULL, es->number, CHAN_BODY, sound);
 			}
 			if (cg_newGibs.integer)
 			{

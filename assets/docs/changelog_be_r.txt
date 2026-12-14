@@ -1,3 +1,6 @@
+14.12.2026 be v1.11d4
++ cg_newGibs 2 - Quake Live's Electro Gib
+
 14.12.2026 be v1.11d3
 + UI Mid/High Health color fix
 

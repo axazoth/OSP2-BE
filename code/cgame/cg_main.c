@@ -1897,6 +1897,14 @@ static void CG_RegisterSounds(void)
 	cgs.media.selectSound = trap_S_RegisterSound("sound/weapons/change.wav", qfalse);
 	cgs.media.wearOffSound = trap_S_RegisterSound("sound/items/wearoff.wav", qfalse);
 	cgs.media.useNothingSound = trap_S_RegisterSound("sound/items/use_nothing.wav", qfalse);
+	// QLA plays only burst variants 01 and 04. Use PCM for Q3 engines without Vorbis.
+	cgs.media.electroBurst[0] = trap_S_RegisterSound("sound/osp2/electro/electrogib_01.wav", qfalse);
+	cgs.media.electroBurst[1] = trap_S_RegisterSound("sound/osp2/electro/electrogib_04.wav", qfalse);
+	for (i = 0; i < ARRAY_LEN(cgs.media.electroBounce); i++)
+	{
+		Com_sprintf(name, sizeof(name), "sound/osp2/electro/electrogib_bounce_0%d.wav", i + 1);
+		cgs.media.electroBounce[i] = trap_S_RegisterSound(name, qfalse);
+	}
 	cgs.media.gibSound = trap_S_RegisterSound("sound/player/gibsplt1.wav", qfalse);
 	cgs.media.gibBounce1Sound = trap_S_RegisterSound("sound/player/gibimp1.wav", qfalse);
 	cgs.media.gibBounce2Sound = trap_S_RegisterSound("sound/player/gibimp2.wav", qfalse);
@@ -2216,6 +2224,9 @@ static void CG_RegisterGraphics(void)
 	if (!cgs.media.plasmaQLBallShader)
 		cgs.media.plasmaQLBallShader = cgs.media.plasmaBallShader;
 
+	cgs.media.electroSphere = trap_R_RegisterModel("models/gibs/sphere.md3");
+	cgs.media.electroFlash = trap_R_RegisterShader("osp2/electroFlash");
+	cgs.media.electroTracer = trap_R_RegisterShader("osp2/electroTracer");
 	cgs.media.plasmaBallColorShader = trap_R_RegisterShader("sprites/plasma_color");
 	cgs.media.plasmaBallColorOldShader = trap_R_RegisterShader("sprites/plasma_color_old");
 	if (!cgs.media.plasmaBallColorOldShader)

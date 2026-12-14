@@ -532,7 +532,7 @@ static cvarDescriptionTable_t cvarDescriptionTable[] =
 	{ "cg_demoMarkers", "Demo panel: marks on the timeline for the watched player. Bit mask:\n  ^21^7 - frags\n  ^22^7 - deaths\n  ^24^7 - match start and end" },
 	{ "cg_demoPanelAlpha", "Demo panel: background opacity.\n  ^20.0^7 - ^21.0^7" },
 	{ "cg_demoView", "Demo panel, View button: what is shown while watching a demo, without changing your game settings. One sign for each of HUD, items as sprites, hitboxes, silhouettes through walls, player indicator, chat (0 - no chat window, console and SuperHUD chat).\n  ^2-^7 - as in your game settings\n  ^20^7 - off\n  ^21^7 - on" },
-	{ "cg_newGibs", "Parts of a body fly with the hit, tumble, and leave a blood trail.\n  ^20^7 - old gibs\n  ^21^7 - new gibs" },
+	{ "cg_newGibs", "Gib effect\n  ^20^7 - classic\n  ^21^7 - tumbling parts and blood trails\n  ^22^7 - ElectroGib" },
 	{ "cg_cgaz", "Shows the angles at which you gain speed while strafing. Available on any server while playing as your own character.\n  ^20^7 - off\n  ^21^7 - on" },
 	{ "cg_cgazY", "CGaz: vertical position of the strip, from the top of the screen, in 640x480 units." },
 	{ "cg_cgazHeight", "CGaz: thickness of the strip, in 640x480 units." },

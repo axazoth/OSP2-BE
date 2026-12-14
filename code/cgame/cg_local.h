@@ -392,6 +392,7 @@ typedef enum
 {
 	LEMT_NONE,
 	LEMT_BURN,
+	LEMT_ELECTRO,
 	LEMT_BLOOD
 } leMarkType_t;         // fragment local entities can leave marks on walls
 
@@ -399,7 +400,8 @@ typedef enum
 {
 	LEBS_NONE,
 	LEBS_BLOOD,
-	LEBS_BRASS
+	LEBS_BRASS,
+	LEBS_ELECTRO
 } leBounceSoundType_t;  // fragment local entities can make sounds on impacts
 
 typedef struct localEntity_s
@@ -1656,6 +1658,11 @@ typedef struct
 	sfxHandle_t sfx_rockexp;
 	sfxHandle_t sfx_plasmaexp;
 	sfxHandle_t gibSound;
+	sfxHandle_t electroBurst[2];
+	sfxHandle_t electroBounce[4];
+	qhandle_t   electroSphere;
+	qhandle_t   electroFlash;
+	qhandle_t   electroTracer;
 	sfxHandle_t gibBounce1Sound;
 	sfxHandle_t gibBounce2Sound;
 	sfxHandle_t gibBounce3Sound;
@@ -3454,6 +3461,7 @@ void CG_GibPlayer(vec3_t playerOrigin, qboolean frozen);
 void CG_BigExplode(vec3_t playerOrigin);
 // cg_gibs.c: gibs and blood of a body torn apart
 void CG_LaunchGib(vec3_t origin, vec3_t velocity, qhandle_t hModel, qboolean frozen);
+void CG_ElectroSpark(const vec3_t origin, const vec3_t velocity, int start, int duration);
 void CG_LaunchGibs(vec3_t playerOrigin, const entityState_t* es, qboolean frozen);
 void CG_GibsBodiesLeaving(const snapshot_t* snap);
 void CG_GibsShockwave(const vec3_t blast, const vec3_t dir, int weapon);

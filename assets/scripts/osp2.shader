@@ -1329,3 +1329,53 @@ gfx/2d/hudres/killcamReplay
 		alphaGen vertex
 	}
 }
+
+gibspark
+{
+	nopicmip
+	{
+		map models/gibs/sphere.png
+		blendfunc add
+	}
+}
+
+osp2/electroFlash
+{
+	nopicmip
+	cull disable
+	entityMergable		// allow all the sprites to be merged together
+	{
+		animmap 10 gfx/osp2/electro/deathspike6.jpg gfx/osp2/electro/deathspike7.jpg gfx/osp2/electro/deathspike8.jpg gfx/osp2/electro/deathspike9.jpg gfx/osp2/electro/deathspike10.jpg gfx/osp2/electro/deathspike11.jpg
+		blendfunc add
+        rgbGen wave sawtooth .2 0.5 0 1
+	}
+	{
+		animmap 10 gfx/osp2/electro/deathspike7.jpg gfx/osp2/electro/deathspike8.jpg gfx/osp2/electro/deathspike9.jpg gfx/osp2/electro/deathspike10.jpg gfx/osp2/electro/deathspike11.jpg
+		blendfunc add
+        rgbGen wave sawtooth .2 0.5 0 1
+	}
+	{
+		clampmap gfx/osp2/electro/deathspike12.jpg
+		blendfunc add
+        tcMod stretch triangle .4 0.05 0 6
+        tcmod rotate 500
+        rgbGen wave inversesawtooth 0 1 0 1.5
+	}
+	{
+		clampmap gfx/osp2/electro/pop2.png
+		blendfunc add
+        tcMod stretch triangle .6 0.1 0 6
+        tcmod rotate -300
+        rgbGen wave inversesawtooth 0.4 0.2 0 1.5
+	}
+}
+
+osp2/electroTracer
+{
+	nopicmip
+	cull none
+	{
+		map	gfx/osp2/electro/tracer2.jpg
+		blendfunc add
+	}
+}

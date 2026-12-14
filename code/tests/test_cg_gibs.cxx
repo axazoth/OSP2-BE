@@ -126,6 +126,7 @@ namespace
     snapshot_t* cgNextSnap = cg.nextSnap;
     int cgTime = cg.time;
     int cgFrameTime = cg.frametime;
+    int newGibs = cg_newGibs.integer;
     int cgGibs = cg_gibs.integer;
     int comBlood = com_blood.integer;
     int addMarks = cg_addMarks.integer;
@@ -141,6 +142,7 @@ namespace
       cg.nextSnap = cgNextSnap;
       cg.time = cgTime;
       cg.frametime = cgFrameTime;
+      cg_newGibs.integer = newGibs;
       cg_gibs.integer = cgGibs;
       com_blood.integer = comBlood;
       cg_addMarks.integer = addMarks;
@@ -203,6 +205,7 @@ namespace
       cg.frametime = 8;
       com_blood.integer = 1;
       cg_gibs.integer = 1;
+      cg_newGibs.integer = 1;
       cg_addMarks.integer = 1;
     }
 
@@ -302,7 +305,7 @@ namespace
       VectorCopy(handedSpeed, es.pos.trDelta);
       VectorCopy(origin, at);
       CG_InitLocalEntities();
-      CG_LaunchGibs(at, &es);
+      CG_LaunchGibs(at, &es, qfalse);
       const auto out = pieces();
       REQUIRE(out.size() == 9);
       return out;
@@ -457,6 +460,33 @@ TEST_CASE("Gibs keep the momentum of the body", "[cgame][cg_gibs]")
   }
 }
 
+TEST_CASE("ElectroGib keeps frozen bodies on the ice path", "[cgame][cg_gibs]")
+{
+  World w;
+  cg_newGibs.integer = 2;
+  vec3_t origin = {};
+  entityState_t es = {};
+  es.number = BODY;
+  es.event = EV_GIB_PLAYER;
+  es.eventParm = 17; // OSP killer number, no impact in the snapshot
+  CG_LaunchGibs(origin, &es, qfalse);
+  REQUIRE(w.pieces().size() == 15);
+  for (const auto* le : w.pieces())
+  {
+    CHECK(le->leMarkType == LEMT_ELECTRO);
+    CHECK(le->leBounceSoundType == LEBS_ELECTRO);
+    CHECK(le->pos.trDelta[2] >= 350);
+    CHECK(le->endTime - le->startTime == 1000);
+  }
+
+  CG_InitLocalEntities();
+  es.eventParm = 255;
+  CG_LaunchGibs(origin, &es, qtrue);
+  REQUIRE(w.pieces().size() == 9);
+  for (const auto* le : w.pieces())
+    CHECK(le->refEntity.customShader == cgs.media.freezeShader);
+}
+
 TEST_CASE("No gibs without blood or gibs", "[cgame][cg_gibs]")
 {
   World w;
@@ -469,13 +499,13 @@ TEST_CASE("No gibs without blood or gibs", "[cgame][cg_gibs]")
 
   com_blood.integer = 0;
   CG_InitLocalEntities();
-  CG_LaunchGibs(origin, &es);
+  CG_LaunchGibs(origin, &es, qfalse);
   CHECK(w.pieces().empty());
 
   com_blood.integer = 1;
   cg_gibs.integer = 0;
   CG_InitLocalEntities();
-  CG_LaunchGibs(origin, &es);
+  CG_LaunchGibs(origin, &es, qfalse);
   CHECK(w.pieces().empty());
 }
 
@@ -1621,6 +1651,22 @@ TEST_CASE("The blood of a body our own predicted rail went through", "[cgame][cg
   CG_GibsRailHit(from, to, MAX_CLIENTS + 4);
   CHECK(railBlood().hits == 0);
   CHECK(railBlood().jet.empty());
+}
+
+TEST_CASE("ElectroGib suppresses wound drops and both rail streams", "[cgame][cg_gibs]")
+{
+  World w;
+  KeepBodies keep;
+  const vec3_t still = {};
+  vec3_t from = {-500, 0, 0};
+  vec3_t to = {500, 0, 0};
+  w.player(3, still);
+  body(3, still);
+  cg_newGibs.integer = 2;
+  CG_GibsHitBlood(still, 3, WP_PLASMAGUN);
+  CG_GibsRailBlood(from, to, 9);
+  CG_GibsRailHit(from, to, 3);
+  CHECK(ofType(LE_BLOOD_JET).empty());
 }
 
 TEST_CASE("A hit of any weapon but the rail drips blood from the wound", "[cgame][cg_gibs]")
